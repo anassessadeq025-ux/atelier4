@@ -1,105 +1,322 @@
-# Compte rendu : tester, sécuriser et appeler l'API LogiAI
+# Compte rendu : Atelier 5, conteneuriser et déployer LogiAI avec Docker
 
-**Noms :** ............................  **Groupe :** ........
+**Nom :** Anass ESSADEQ  **Groupe :** G4 (5IIR)
+**Module :** Développement et déploiement d'applications intelligentes, Pr. Soukaina Gouraguine
+**Dépôt GitHub :** https://github.com/anassessadeq025-ux/atelier4 (branche `atelier5`)
+**Pull request :** voir la section 10
 
-> Les passages marqués ✏️ sont à vérifier ou à compléter par vous (capture, sortie de terminal, lien) : ils dépendent de ce que VOUS observez sur votre machine.
+Environnement : Windows 11, Docker Desktop (moteur Linux WSL2), Docker 29.4.3, Python 3.11.9. `python -m pytest` : **58 tests, tous verts** avant de commencer.
 
-## 1. État des lieux (bloc 1)
-- Code obtenu en appelant `/v1/predict` **sans clé** (avant toute modification) : **200** (réponse JSON avec `probabilite_retard`, `alerte`, `seuil`, `model_version`). ✏️ joindre la capture du `curl.exe` et de la branche `tp-securite` sur GitHub.
-- Que peut faire un inconnu qui connaît l'adresse de votre API ? Il peut appeler le modèle autant de fois qu'il veut, sans identification : consommer les ressources du serveur (déni de service involontaire ou volontaire), extraire le comportement du modèle en l'interrogeant en boucle, et rien ne permet de savoir qui a fait quoi. Aucune trace d'identité, aucun moyen de couper un accès sans couper tout le monde.
+---
 
-## 2. Tester pour casser (bloc 2)
+## 1. Premier constat : ça ne marche que chez moi
 
-Activité 1 : cinq requêtes refusées (prévu / obtenu). ✏️ La colonne « Obtenu » est celle que vous relevez dans `/docs` ; ci-dessous les valeurs attendues avec la clé de test.
-
-| Cas | Requête | Prévu | Obtenu |
-|---|---|---|---|
-| champ manquant | corps sans `poids_kg` | 422 | 422 |
-| valeur absurde | `poids_kg: 99999` | 422 | 422 |
-| texte au lieu d'un nombre | `distance_km: "beaucoup"` | 422 | 422 |
-| champ en trop | `couleur: "rouge"` | 422 | 422 |
-| mauvaise route | `POST /v1/predictt` | 404 | 404 |
-
-Les 2 bugs volontaires (bornes de `logiai/api/schemas.py`) :
-
-| Bug | Test qui l'a révélé | Comportement avant | Correction |
-|---|---|---|---|
-| 1 | `test_valeurs_limites[heure_depart-24-422]` | `heure_depart=24` acceptée (200) alors que l'heure va de 0 à 23 (la borne haute était `le=24`) | `le=23` |
-| 2 | `test_valeurs_limites[nb_arrets--1-422]` | `nb_arrets=-1` acceptée (200) : aucune borne basse (`Field(le=15)` seul) | `ge=0, le=15` |
-
-Pourquoi seuls les tests aux bornes les trouvent : les deux valeurs fautives sont impossibles mais « proches » d'une valeur valide ; une requête absurde comme `99999` est déjà refusée par la borne haute et ne révèle rien. Il faut tester les DEUX côtés de la borne de CHAQUE champ.
-
-- Nombre de tests au départ / à la fin : ✏️ au départ : _relevé de votre premier `python -m pytest`_ ; à la fin : **58 tests, tous verts** (8 `test_api` + 5 `test_casser` + 32 `test_limites` + 11 `test_securite` + 2 `test_cors`).
-- Deux tests que vous avez écrits et ce que chacun prouve :
-  1. `test_valeurs_limites[heure_depart-24-422]` : prouve que l'heure 24 n'existe pas ; il a mis le bug 1 en évidence et empêche sa réapparition.
-  2. `test_request_refuse[mauvaise route]` : prouve qu'une route inconnue donne 404, donc que l'API ne répond qu'aux routes du contrat.
-
-## 3. Sécuriser (bloc 3)
-
-| Requête | Code obtenu |
+| Ce que le projet suppose | Qui le garantit aujourd'hui |
 |---|---|
-| `/v1/predict` sans clé | 401 |
-| `/v1/predict` clé invalide | 401 |
-| `/v1/predict` clé utilisateur | 200 |
-| `/v1/model-info` clé utilisateur | 403 |
-| `/v1/model-info` clé admin | 200 |
+| Python 3.11 et des bibliothèques compatibles avec `model.joblib` (scikit-learn, pandas…) | moi, avec `.venv` et `requirements.txt` |
+| Le fichier `.env` avec les deux clés (`LOGIAI_API_KEY`, `LOGIAI_ADMIN_KEY`) | moi |
+| Un modèle entraîné dans `models/` (et les données dans `data/`) | moi, avec `python -m logiai.dataset` puis `python -m logiai.train` |
+| Deux terminaux : uvicorn (port 8000), puis `python -m http.server 5500` pour la page | moi |
+| Les ports 8000 et 5500 libres, et le CORS réglé pour `localhost:5500` | moi |
 
-(✏️ `/v1/model-info` sans clé : 401. `/health` : 200 sans clé, public.)
+> **Si je donne mon dossier à un camarade, il doit** installer la bonne version de Python, créer un venv, installer `requirements.txt`, générer les données et entraîner le modèle, créer son `.env`, puis lancer deux serveurs dans deux terminaux, et espérer que ses versions de bibliothèques chargent mon `model.joblib`.
+>
+> **Avec Docker**, il lui faut seulement Docker, son propre `.env`, et `docker compose up -d --build`.
 
-Ma fonction `verify_api_key()` :
+---
 
-```python
-def verify_api_key(x_api_key: str | None = Header(default=None)) -> str:
-    if not x_api_key:
-        raise HTTPException(status_code=401, detail="Clé API manquante : envoyez l'en-tête X-API-Key.",
-                            headers={"WWW-Authenticate": "ApiKey"})
-    if _egal(x_api_key, config.ADMIN_KEY):
-        return "admin"
-    if _egal(x_api_key, config.API_KEY):
-        return "user"
-    raise HTTPException(status_code=401, detail="Clé API invalide",
-                        headers={"WWW-Authenticate": "ApiKey"})
+## 2. Mes fichiers
+
+### `.dockerignore`
+
+```
+.venv/
+.venv_test/
+venv/
+.git/
+.gitignore
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+*.egg-info/
+.env
+.vscode/
+.idea/
+docs/
+tests/
 ```
 
-- Pourquoi 401 dans un cas et 403 dans l'autre ? **401** = « je ne sais pas qui vous êtes » (clé absente ou fausse : authentification échouée). **403** = « je sais qui vous êtes (clé utilisateur valide), mais ce n'est pas permis » (autorisation refusée : `/v1/model-info` est réservé à l'admin).
-- Ordre des contrôles : route (404) → clé (401/403) → données (422) → modèle (503). Une pluie de 500 mm sans clé donne donc 401 et non 422.
-- Preuve que `.env` n'est pas dans Git (sortie de `git status`) : ✏️ coller votre sortie. Attendu : `.env` n'apparaît pas (il est dans `.gitignore`) ; seul `.env.example` (fausses valeurs) est versionné.
+`data/` et `models/` ne sont pas exclus (l'API en a besoin) ; `.env` l'est : la clé ne peut pas finir dans l'image.
 
-## 4. La page web (bloc 4)
-- Message d'erreur affiché dans la console (F12) avant d'ajouter le CORS : ✏️ à recopier de votre console ; attendu : `Access to fetch at 'http://localhost:8000/v1/predict' from origin 'http://localhost:5500' has been blocked by CORS policy: Response to preflight request doesn't pass access control check: No 'Access-Control-Allow-Origin' header is present on the requested resource.`
-- Ce que vous avez ajouté pour le corriger : `CORSMiddleware` dans `main.py`, avec `allow_origins=config.ALLOWED_ORIGINS`, `allow_methods=["GET","POST","OPTIONS"]`, `allow_headers=["Content-Type","X-API-Key"]` ; redémarrage d'uvicorn (la liste est lue au démarrage).
-- Mon `fetch` (fonction `appelerApi`) :
+### `Dockerfile` (API)
+
+```dockerfile
+FROM python:3.11-slim
+WORKDIR /app
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
+COPY logiai/ ./logiai/
+COPY data/ ./data/
+COPY models/ ./models/
+ENV LOGIAI_HOME=/app
+EXPOSE 8000
+CMD ["uvicorn", "logiai.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+```
+
+Ordre : dépendances (couche lente, réutilisée par le cache) → code → données et modèle (qui changent à chaque entraînement).
+`LOGIAI_HOME` : j'ai modifié `logiai/config.py` pour que la racine du projet la lise vraiment :
+`ROOT = Path(os.getenv("LOGIAI_HOME") or Path(__file__).resolve().parent.parent)`.
+
+### `nginx/default.conf`
+
+```nginx
+server {
+    listen 80;
+    server_name localhost;
+
+    root /usr/share/nginx/html;
+    index index.html;
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+
+    location /api/ {
+        proxy_pass http://api:8000/;                 # TODO 1 : service "api", port 8000 ; le slash final retire /api/
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;     # TODO 2 : l'adresse du client
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+}
+```
+
+### `web/Dockerfile`
+
+```dockerfile
+FROM nginx:alpine
+COPY web/index.html /usr/share/nginx/html/index.html
+COPY nginx/default.conf /etc/nginx/conf.d/default.conf
+EXPOSE 80
+```
+
+Le contexte de build est la racine du projet, d'où les chemins `web/` et `nginx/`.
+
+### `web/index.html` : modifications
 
 ```js
-const reponse = await fetch(API_URL, {
-  method: "POST",
-  headers: { "Content-Type": "application/json", "X-API-Key": cle },
-  body: JSON.stringify(livraison),
-});
-const corps = await reponse.json();
-return { status: reponse.status, corps };
+const API_URL = "/api/v1/predict";   // chemin relatif : même origine que la page
 ```
 
-- Vos 3 améliorations d'ergonomie :
-  1. **422 lisible** : le `detail` (liste `{loc, msg}`) devient « champ : message » (ex. `distance_km : Input should be ...`).
-  2. **Bouton désactivé pendant l'appel** (`bouton.disabled = true`, réactivé dans `finally`) : pas de double envoi.
-  3. **Message clair si l'API est injoignable** : « API injoignable : le serveur est-il lancé sur le port 8000 ? … blocage CORS possible (F12) ».
-- Ce qui s'affiche (✏️ à confirmer sur votre page) : livraison normale → « Probabilité de retard : xx % » (avec « Alerte » si ≥ seuil 0,4) ; pluie de 500 mm → message 422 lisible sur `pluie_mm` ; fausse clé → « Clé API absente ou invalide. ».
-- Expérience CORS (page sur le port **5501**) : la page affiche « API injoignable… », et la console (F12) indique que la requête est bloquée par la politique CORS (origine `http://localhost:5501` absente de la liste). `curl.exe` fonctionne quand même parce que CORS est une règle appliquée **par le navigateur**, pas par l'API : curl n'est pas un navigateur et n'envoie aucune question de permission ; seule la clé compte. ✏️ joindre la capture de l'erreur du port 5501.
+En plus, la page gère maintenant les 502/504 renvoyés par Nginx quand l'API est arrêtée (le corps est du HTML, pas du JSON) et affiche « API injoignable derrière Nginx : le conteneur api est-il démarré ? ».
 
-## 5. La clé visible dans le navigateur
-- Où voyez-vous la clé dans F12 ? Onglet **Network** → requête `predict` → **Headers** → *Request Headers* → `X-API-Key: ...` (visible en clair pour celui qui utilise la page). ✏️ capture.
-- Si elle était écrite dans le JavaScript de la page : tout visiteur ferait « Afficher le code source » ou F12 > Sources et la lirait, puis l'utiliserait avec curl ; la page étant publique, la clé le serait aussi.
-- Deux façons d'éviter d'exposer une clé partagée dans une page web :
-  1. **Faire saisir la clé par l'utilisateur** (une clé personnelle, révocable) comme dans notre page, au lieu de l'écrire dans le code.
-  2. **Passer par un petit serveur intermédiaire (backend / proxy)** qui détient la clé côté serveur et appelle l'API ; la page n'appelle que ce serveur, éventuellement après connexion de l'utilisateur. (Variante : jetons temporaires à durée courte.)
+### `docker-compose.yml`
 
-## 6. Questions de compréhension
-1. **Authentification vs autorisation ?** L'authentification établit *qui* appelle (la clé est-elle valide ? sinon 401). L'autorisation décide *ce qu'il a le droit de faire* (rôle `user` ou `admin` ; sinon 403).
-2. **Pourquoi `compare_digest` plutôt que `==` ?** `==` s'arrête au premier caractère différent : le temps de réponse laisse deviner combien de caractères étaient justes (attaque par chronométrage). `compare_digest` prend un temps constant.
-3. **Pourquoi le navigateur bloque-t-il la page (CORS) alors que `curl` fonctionne ?** CORS est une protection implémentée par le navigateur pour l'utilisateur (une page d'un autre site ne doit pas lire les réponses de l'API avec ses droits). curl, Java ou Python ne l'appliquent pas ; l'API, elle, se protège par la clé.
-4. **Pourquoi la validation du navigateur ne remplace-t-elle pas celle de l'API ?** Le navigateur est chez le client, donc contournable (F12, curl, autre programme) : n'importe qui peut envoyer une pluie de 500 mm sans passer par la page. Seule la validation côté serveur est fiable.
-5. **Que se passe-t-il si `LOGIAI_API_KEY` n'est pas définie, et pourquoi est-ce voulu ?** `config.API_KEY` vaut `None`, `_egal` renvoie `False` pour une clé non configurée, donc toute requête reçoit 401 (et `/health` indique `auth_configured: false`). C'est un **échec sûr** : en cas d'oubli de configuration, l'API se ferme au lieu de s'ouvrir à tous.
+```yaml
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: logiai-api
+    ports:
+      - "8001:8000"                # TODO 1 : hôte:conteneur
+    env_file:
+      - .env                       # TODO 2 : les clés, hors de l'image
+    environment:
+      LOGIAI_HOME: /app
+    volumes:
+      - ./models:/app/models       # TODO 3 : modèle et données montés depuis le disque
+      - ./data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]  # TODO 4
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
-## 7. Lien de la pull request
-✏️ https://github.com/<votre-compte>/<votre-depot>/pull/<numéro>  (relue et approuvée par : ............)
+  web:
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+    container_name: logiai-web
+    ports:
+      - "${WEB_PORT:-8080}:80"     # 8080 par défaut ; WEB_PORT=8081 dans .env si 8080 est déjà pris
+    depends_on:                    # TODO 5 : attendre que l'API soit saine
+      api:
+        condition: service_healthy
+```
+
+> **Port 8080 chez moi.** Au premier `docker compose up`, le service web a échoué : `ports are not available: ... 0.0.0.0:8080: bind: Only one usage of each socket address`. `Get-NetTCPConnection -LocalPort 8080` montre que le port est pris par **Oracle (TNSLSNR)**. Plutôt que d'arrêter Oracle, le port est paramétrable : 8080 par défaut, `WEB_PORT=8081` dans mon `.env`. Les mesures ci-dessous sont donc sur **http://localhost:8081**.
+
+---
+
+## 3. Activité 1 : l'API seule dans un conteneur
+
+```
+docker build -t logiai:1.0 .            -> OK (≈ 30 s avec le cache de pip ; 1re tentative échouée sur un problème réseau pendant pip install, relancée)
+docker images logiai                    -> logiai:1.0   767MB
+docker run -d --name logiai-api-test -p 8001:8000 --env-file .env logiai:1.0
+docker ps                               -> logiai-api-test   Up 4 seconds   0.0.0.0:8001->8000/tcp
+curl.exe http://localhost:8001/health   -> {"status":"ok","model_loaded":true,"auth_configured":true}
+```
+
+Livraison de test (`livraison.json`) : `{"distance_km":120,"poids_kg":800,"heure_depart":17,"pluie_mm":12,"trafic_index":8,"nb_arrets":6,"type_vehicule":"camion"}`
+
+| Requête sur le port 8001 | Code |
+|---|---|
+| `POST /v1/predict` sans clé | **401** |
+| `POST /v1/predict` avec `X-API-Key` de mon `.env` | **200** : `{"probabilite_retard":0.8801,"alerte":true,"seuil":0.4,"model_version":"1.0"}` |
+
+Le comportement de l'API n'a pas changé : seul l'endroit où elle tourne a changé.
+
+### Trois expériences pour casser le conteneur
+
+| # | Expérience | Prévu | Obtenu | Explication |
+|---|---|---|---|---|
+| 1 | **Sans `--env-file`** | `/health` répond, mais la clé est refusée | `/health` → `{"status":"ok","model_loaded":true,"auth_configured":false}` ; `/v1/predict` avec ma clé → **401** `Clé API invalide` | Le `.env` est sur mon disque mais pas dans l'image (exclu par `.dockerignore`) : sans `--env-file`, les variables `LOGIAI_*_KEY` n'existent pas dans le conteneur, aucune clé n'est configurée, donc aucune clé n'est valide. |
+| 2 | **Sans `-p 8001:8000`** | `curl` échoue | `docker ps` → `Up`, ports `8000/tcp` (non publié) ; `curl localhost:8001/health` → **échec de connexion** (curl exit 7) | `EXPOSE` documente seulement le port ; sans `-p`, aucun port de Windows n'est relié au conteneur, donc rien n'écoute sur `localhost:8001`. |
+| 3 | **uvicorn sur `127.0.0.1`** (image `logiai:test`, lancée avec `-p`) | échec malgré le port publié | `docker ps` → `0.0.0.0:8001->8000/tcp` ; `curl localhost:8001/health` → **réponse vide** (curl exit 52, code 000). Depuis l'intérieur (`docker exec … urlopen('http://127.0.0.1:8000/health')`) → 200 | Dans le conteneur, 127.0.0.1 est le conteneur lui-même : uvicorn n'accepte que les connexions internes, et le trafic redirigé par Docker (qui arrive sur l'interface réseau du conteneur) est refusé. Il faut écouter sur `0.0.0.0`. |
+
+Après chaque expérience : `docker rm -f logiai-api-test`.
+
+---
+
+## 4. Sprint 1 : le chemin de `/api/v1/predict`, de la page à FastAPI
+
+1. Le navigateur charge la page depuis `http://localhost:8081/` (Nginx, conteneur `logiai-web`).
+2. La page appelle `fetch("/api/v1/predict")` : chemin relatif, donc **même hôte, même port** que la page → `http://localhost:8081/api/v1/predict`, avec l'en-tête `X-API-Key`.
+3. Nginx reçoit la requête ; elle correspond à `location /api/`. `proxy_pass http://api:8000/` (avec le slash final) remplace `/api/` par `/` : la requête devient `/v1/predict`.
+4. Nginx résout `api` grâce au DNS interne du réseau Docker de Compose, et l'envoie au conteneur `logiai-api` sur le port 8000, en transmettant `X-API-Key`, `Host`, `X-Real-IP` et `X-Forwarded-For`.
+5. FastAPI vérifie la clé, prédit, répond en JSON ; Nginx renvoie la réponse au navigateur.
+
+Le nom `api` n'existe que dans le réseau Docker : la page ne peut pas appeler `api:8000`, Windows ne sait pas le résoudre.
+
+---
+
+## 5. Sprint 2 : Docker Compose
+
+```
+docker compose config -q        -> OK
+docker compose up -d --build
+docker compose ps
+  logiai-api | Up 22 seconds (healthy) | 0.0.0.0:8001->8000/tcp
+  logiai-web | Up 3 seconds            | 0.0.0.0:8081->80/tcp
+```
+
+Compose a affiché `Container logiai-api Waiting` → `Healthy` → `Container logiai-web Starting` : la page ne démarre qu'une fois l'API saine.
+
+### Test de bout en bout (étape 4)
+- `http://localhost:8081` : page affichée (200) ; avec ma clé et une livraison, elle affiche une probabilité avec alerte (88,0 % pour la livraison ci-dessus).
+- `http://localhost:8001/docs` : Swagger (200) ; `http://localhost:8001/health` : 200.
+
+### Étape 5 : quatre requêtes par Nginx (`curl.exe`, port 8081)
+
+| Requête | Code | Réponse |
+|---|---|---|
+| `GET /api/health` | **200** | `{"status":"ok","model_loaded":true,"auth_configured":true}` |
+| `POST /api/v1/predict` sans clé | **401** | `Clé API manquante : envoyez l'en-tête X-API-Key.` |
+| `POST /api/v1/predict` fausse clé | **401** | `Clé API invalide` |
+| `POST /api/v1/predict` bonne clé | **200** | `{"probabilite_retard":0.8801,"alerte":true,...}` |
+
+Les logs de l'API confirment que les requêtes arrivent bien via Nginx (IP 172.20.0.3 = conteneur web) :
+```
+logiai-api  | INFO: 172.20.0.3:52814 - "GET /health HTTP/1.1" 200 OK
+logiai-api  | INFO: 172.20.0.3:52826 - "POST /v1/predict HTTP/1.1" 401 Unauthorized
+logiai-api  | INFO: 172.20.0.3:52832 - "POST /v1/predict HTTP/1.1" 401 Unauthorized
+logiai-api  | INFO: 172.20.0.3:52844 - "POST /v1/predict HTTP/1.1" 200 OK
+```
+Le healthcheck apparaît aussi : `127.0.0.1:… "GET /health HTTP/1.1" 200 OK` (exécuté **dans** le conteneur).
+
+### Étape 6 : F12, onglet Network
+La requête part vers **`http://localhost:8081/api/v1/predict`**, la même origine que la page. **Pas de requête OPTIONS préliminaire**, contrairement à l'Atelier 4 (page sur 5500 → API sur 8000 = deux origines → CORS). Ici page et API partagent la même origine (même schéma, hôte et port) : le navigateur n'a rien à faire autoriser. La clé reste visible dans l'en-tête `X-API-Key` de la requête.
+
+### Étape 7 : `docker stats` (relevé au repos, après les tests)
+
+| Conteneur | CPU | Mémoire | Réseau (entrée / sortie) | Processus (PIDS) |
+|---|---|---|---|---|
+| logiai-api | 0,15 % | 124,2 MiB / 7,6 GiB | 4,42 kB / 2,38 kB | 20 |
+| logiai-web | 0,00 % | 7,7 MiB / 7,6 GiB | 6,36 kB / 12,3 kB | 9 |
+
+(`docker stats` liste aussi d'autres conteneurs actifs de ma machine : c'est normal.)
+
+### Étape 8 : casser puis réparer
+`docker compose stop api`, puis envoi d'une livraison depuis la page :
+- Nginx répond **504 Gateway Time-out** au premier essai (il attend l'API qui ne répond plus), puis **502 Bad Gateway** dans un second essai après recréation du conteneur web (connexion refusée, réponse immédiate en ≈ 3 s).
+- Le corps est une page HTML d'erreur Nginx, pas du JSON. Avec le code de l'Atelier 4, `reponse.json()` échouait et la page affichait le vieux message « serveur sur le port 8000 / CORS ». **Correction** : la page affiche maintenant *« API injoignable derrière Nginx : le conteneur api est-il démarré ? (docker compose ps) »*.
+- `docker compose start api` : après quelques secondes `/api/health` → 200, la page prédit de nouveau.
+
+### Étape 9 : le volume
+```
+docker compose exec api ls -l /app/models
+  model.joblib       3537  Nov 27 21:55
+  model_info.json     367  Nov 27 21:55
+```
+Ce sont les fichiers de mon disque (mêmes dates que dans `models/` sous Windows) : le bind mount `./models:/app/models` **masque** la copie faite par `COPY` dans l'image. Un nouveau `model.joblib` entraîné sur Windows est donc vu sans reconstruire l'image (il suffit de `docker compose restart api`, car le modèle est chargé au démarrage). En revanche, un changement dans `logiai/` **n'est pas vu** : le code est copié dans l'image au build (pas de volume sur `logiai/`) ; il faut `docker compose up -d --build`.
+
+---
+
+## 6. Décisions : ADR 004
+Voir [`docs/adr/004-docker.md`](docs/adr/004-docker.md) : modèle copié dans l'image **et** monté en volume ; ports 8080 (page) **et** 8001 (API) publiés en développement, 8080 seul en production.
+
+---
+
+## 7. Cinq questions de compréhension
+
+1. **Quelle différence entre une image et un conteneur ?**
+   L'image est un modèle figé, en couches en lecture seule (Python, bibliothèques, code, données, modèle). Le conteneur est un processus isolé créé à partir de l'image, avec une fine couche inscriptible éphémère. On peut lancer plusieurs conteneurs depuis la même image ; supprimer un conteneur ne supprime pas l'image.
+
+2. **Pourquoi le navigateur appelle-t-il `/api/v1/predict` et non `api:8000` ?**
+   Le nom `api` n'est résolu que par le DNS interne du réseau Docker ; le navigateur tourne sur Windows et ne le connaît pas. Avec un chemin relatif, il appelle la même origine que la page (Nginx), qui relaie vers `api:8000`. Bonus : même origine, donc pas de CORS.
+
+3. **Pourquoi `depends_on` seul ne suffit-il pas, et que change `service_healthy` ?**
+   `depends_on` seul garantit l'ordre de **démarrage** des conteneurs, pas que l'API soit **prête** (modèle chargé, uvicorn à l'écoute). Avec `condition: service_healthy`, Compose attend que le healthcheck de l'API réussisse avant de démarrer le service web.
+
+4. **Pourquoi `/health` doit-il rester public ?**
+   Le healthcheck appelle `/health` sans clé ; s'il était protégé, il recevrait 401, l'API ne serait jamais `healthy` et le service web ne démarrerait jamais.
+
+5. **Pourquoi `.env` n'est-il jamais copié dans l'image, et comment les clés arrivent-elles quand même ?**
+   Une image se partage et se pousse sur un registre : toute clé copiée dedans serait lisible par quiconque a l'image (`docker history`, `docker run … cat`). `.env` est exclu par `.dockerignore` (et par `.gitignore`) et transmis à l'**exécution** : `--env-file .env` ou `env_file:` dans Compose. L'expérience 1 le prouve : sans lui, `auth_configured: false` et 401.
+
+---
+
+## 8. Critères de réussite
+
+- [x] l'image de l'API se construit sans erreur (`logiai:1.0`, 767 MB)
+- [x] `.env` n'est ni dans l'image (`.dockerignore`) ni dans Git (`.gitignore`, vérifié avec `git status`)
+- [x] sans clé 401, avec la bonne clé 200 (port 8001 et via Nginx)
+- [x] `/health` reste public et l'API est `healthy` dans `docker compose ps`
+- [x] la page prédit par Nginx (port 8080, ou 8081 chez moi à cause d'Oracle)
+- [x] les trois expériences et l'arrêt de l'API sont expliqués
+- [x] `python -m pytest` : 58 tests verts
+- [ ] pull request fusionnée et tag `tp5` (voir section 10)
+
+---
+
+## 9. Pour aller plus loin : ce qui resterait insuffisant en production
+
+- L'API tourne en **root** dans le conteneur (pas d'instruction `USER`).
+- L'image (767 MB) embarque `pytest` et `httpx` : séparer dépendances de test et d'exécution.
+- Le port **8001** est publié : en production, ne publier que la page (8080) et laisser l'API joignable uniquement par Nginx.
+- Clés de démonstration courtes : les remplacer par des clés longues et aléatoires (`python -c "import secrets; print(secrets.token_urlsafe(32))"`).
+- Pas de **HTTPS** : la clé circule en clair ; il faudrait TLS dans Nginx.
+- La clé tapée dans la page reste visible dans F12 : le reverse proxy n'est pas une protection.
+
+---
+
+## 10. Rendu
+
+- Dépôt : https://github.com/anassessadeq025-ux/atelier4
+- Branche : `atelier5`, commit « Atelier 5 : Docker, Nginx et Compose »
+- Pull request : https://github.com/anassessadeq025-ux/atelier4/pulls
+- Tag : `tp5`
+
+### Lancer le projet (relecteur)
+```
+python -m logiai.dataset && python -m logiai.train   # une fois (modèle et données ne sont pas dans Git)
+copy .env.example .env                               # puis choisir ses clés
+docker compose up -d --build
+# page : http://localhost:8080   API : http://localhost:8001/docs
+```

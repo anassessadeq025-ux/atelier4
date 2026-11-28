@@ -59,7 +59,7 @@
 </main>
 
 <script>
-const API_URL = "http://localhost:8000/v1/predict";
+const API_URL = "/api/v1/predict";
 const formulaire = document.getElementById("formulaire");
 const bouton = document.getElementById("bouton");
 const resultat = document.getElementById("resultat");
@@ -75,13 +75,15 @@ async function appelerApi(livraison, cle) {
     headers: { "Content-Type": "application/json", "X-API-Key": cle },
     body: JSON.stringify(livraison),   // l'objet devient du texte JSON
   });
-  const corps = await reponse.json();  // la réponse, en objet
+  // 502/504 de Nginx (API arrêtée) : le corps est du HTML, pas du JSON
+  const corps = await reponse.json().catch(() => ({}));
   return { status: reponse.status, corps };
 }
 
 function messageErreur(status, corps) {
   if (status === 401) return "Clé API absente ou invalide.";
   if (status === 403) return "Vous n'avez pas les droits pour cette action.";
+  if (status === 502 || status === 504) return "API injoignable derrière Nginx : le conteneur api est-il démarré ? (docker compose ps)";
   if (status === 503) return "Le service n'est pas prêt (modèle non chargé). Réessayez plus tard.";
   if (status === 422 && Array.isArray(corps.detail)) {
     // loc = ["body", "distance_km"] : on ignore "body" et on garde le nom du champ
@@ -121,7 +123,7 @@ formulaire.addEventListener("submit", async (evenement) => {
   } catch (erreur) {
     // fetch échoue (TypeError) si le serveur est arrêté, le port est faux ou le CORS bloque
     console.error(erreur);
-    afficher("API injoignable : le serveur est-il lancé sur le port 8000 ? Sinon, voir la console (F12) : blocage CORS possible.", "erreur");
+    afficher("Serveur injoignable : la pile Docker est-elle lancée (docker compose up -d) ? Voir la console (F12).", "erreur");
   } finally {
     bouton.disabled = false;  // réactivé dans tous les cas
   }

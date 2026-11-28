@@ -1,0 +1,32 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: logiai-api
+    ports:
+      - "8001:8000"                # TODO 1 : hôte:conteneur
+    env_file:
+      - .env                       # TODO 2 : les clés, hors de l'image
+    environment:
+      LOGIAI_HOME: /app
+    volumes:
+      - ./models:/app/models       # TODO 3 : modèle et données montés depuis le disque
+      - ./data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]  # TODO 4
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  web:
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+    container_name: logiai-web
+    ports:
+      - "${WEB_PORT:-8080}:80"     # 8080 par défaut ; WEB_PORT=8081 dans .env si 8080 est déjà pris
+    depends_on:                    # TODO 5 : attendre que l'API soit saine
+      api:
+        condition: service_healthy

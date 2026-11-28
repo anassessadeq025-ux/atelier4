@@ -1,3 +1,21 @@
+# LogiAI, Atelier 5 : conteneuriser et déployer avec Docker
+
+Auteur : Anass ESSADEQ (5IIR, G4). Compte rendu : [COMPTE_RENDU.md](COMPTE_RENDU.md). Décisions : [docs/adr/004-docker.md](docs/adr/004-docker.md).
+
+## Lancer avec Docker (une commande)
+
+    python -m logiai.dataset && python -m logiai.train    # une fois : données et modèle ne sont pas dans Git
+    copy .env.example .env                                # puis choisissez vos clés
+    docker compose up -d --build
+    docker compose ps                                     # logiai-api doit être "healthy"
+
+- Page : http://localhost:8080 (Nginx, qui relaie /api/ vers l'API)
+- API  : http://localhost:8001/docs et /health
+- Port 8080 déjà pris ? Ajoutez `WEB_PORT=8081` dans `.env`.
+- Arrêter : `docker compose stop` ; supprimer conteneurs et réseau : `docker compose down`.
+
+---
+
 # LogiAI : starter de la séance « Tester, sécuriser et appeler l'API »
 
 Suite du TP précédent : l'API LogiAI existe. Aujourd'hui vous la testez pour la casser, vous la protégez par une clé, puis une page web l'appelle.
